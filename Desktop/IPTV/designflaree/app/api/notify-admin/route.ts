@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import nodemailer from 'nodemailer';
+import { buildCustomerInvoiceEmail, getPaymentLinkForTier } from '@/lib/tier-payment-links';
 
 export const runtime = 'nodejs';
 
@@ -26,7 +27,7 @@ function escapeHtml(value: unknown): string {
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as Record<string, unknown>;
-    const { fullName, email, country, tierName, price, pageUrl } = body;
+    const { fullName, email, country, tierName, price, pageUrl, message } = body;
 
     if (typeof fullName !== 'string' || fullName.trim().length < 2) {
       return NextResponse.json({ ok: false, error: 'Full name is required.' }, { status: 400 });
@@ -37,13 +38,19 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
-    if (typeof country !== 'string' || country.trim().length < 2) {
+
+    const safeMessage = typeof message === 'string' ? message.trim() : '';
+    const isContactForm = safeMessage.length >= 3;
+
+    if (!isContactForm && (typeof country !== 'string' || country.trim().length < 2)) {
       return NextResponse.json({ ok: false, error: 'Country is required.' }, { status: 400 });
     }
 
     const safeTierName =
       typeof tierName === 'string' && tierName.trim() ? tierName.trim() : 'DesignFlare Service Request';
     const safePrice = typeof price === 'string' ? price.trim() : '';
+    const safeCountry =
+      typeof country === 'string' && country.trim() ? country.trim() : 'Not provided';
 
     let adminEmail: string;
     let smtpHost: string;
@@ -76,18 +83,31 @@ export async function POST(request: NextRequest) {
       auth: { user: smtpUser, pass: smtpPass },
     });
 
-    const subject = `NEW SALES LEAD: DesignFlare Service Request - ${safeTierName}`;
+    const subject = isContactForm
+      ? `CONTACT: ${safeTierName} — ${fullName.trim()}`
+      : `NEW SALES LEAD: DesignFlare Service Request - ${safeTierName}`;
 
-    const lines = [
-      'You have a new design inquiry.',
-      '',
-      `Client Name: ${fullName.trim()}`,
-      `Client Email: ${email.trim()}`,
-      `Location: ${country.trim()}`,
-      `Requested Tier: ${safeTierName}${safePrice ? ` (${safePrice})` : ''}`,
-      '',
-      'Next Action: Log into Payoneer and send a Payment Request to this email.',
-    ];
+    const lines = isContactForm
+      ? [
+          'You have a new contact form message.',
+          '',
+          `Name: ${fullName.trim()}`,
+          `Email: ${email.trim()}`,
+          `Topic: ${safeTierName}`,
+          '',
+          'Message:',
+          safeMessage,
+        ]
+      : [
+          'You have a new design inquiry.',
+          '',
+          `Client Name: ${fullName.trim()}`,
+          `Client Email: ${email.trim()}`,
+          `Location: ${safeCountry}`,
+          `Requested Tier: ${safeTierName}${safePrice ? ` (${safePrice})` : ''}`,
+          '',
+          'Next Action: Whop invoice with payment link sent automatically to the customer.',
+        ];
 
     if (typeof pageUrl === 'string' && pageUrl.trim()) {
       lines.push('', `Page: ${pageUrl.trim()}`);
@@ -104,25 +124,40 @@ export async function POST(request: NextRequest) {
               <div style="opacity: .9; font-size: 13px;">Internal lead notification</div>
             </div>
             <div style="padding: 20px; background: #ffffff;">
-              <p style="margin: 0 0 14px 0; font-weight: 700;">You have a new design inquiry.</p>
+              <p style="margin: 0 0 14px 0; font-weight: 700;">${isContactForm ? 'You have a new contact form message.' : 'You have a new design inquiry.'}</p>
               <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-                <tr><td style="padding: 8px 0; color: #475569; width: 160px;">Client Name</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
+                <tr><td style="padding: 8px 0; color: #475569; width: 160px;">${isContactForm ? 'Name' : 'Client Name'}</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
                   fullName.trim()
                 )}</td></tr>
-                <tr><td style="padding: 8px 0; color: #475569;">Client Email</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
+                <tr><td style="padding: 8px 0; color: #475569;">${isContactForm ? 'Email' : 'Client Email'}</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
                   email.trim()
                 )}</td></tr>
-                <tr><td style="padding: 8px 0; color: #475569;">Location</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
-                  country.trim()
-                )}</td></tr>
+                ${
+                  isContactForm
+                    ? `<tr><td style="padding: 8px 0; color: #475569;">Topic</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(safeTierName)}</td></tr>`
+                    : `<tr><td style="padding: 8px 0; color: #475569;">Location</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
+                        safeCountry
+                      )}</td></tr>
                 <tr><td style="padding: 8px 0; color: #475569;">Requested Tier</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
                   safeTierName
-                )}${safePrice ? ` <span style="color:#64748b; font-weight: 500;">(${escapeHtml(safePrice)})</span>` : ''}</td></tr>
+                )}${safePrice ? ` <span style="color:#64748b; font-weight: 500;">(${escapeHtml(safePrice)})</span>` : ''}</td></tr>`
+                }
               </table>
+              ${
+                isContactForm
+                  ? `<div style="margin-top: 16px; padding: 14px 16px; background: #f8fafc; border: 1px solid rgba(148,163,184,.35); border-radius: 14px;">
+                <div style="font-weight: 800; margin-bottom: 8px; color: #334155;">Message</div>
+                <div style="color: #475569; white-space: pre-wrap;">${escapeHtml(safeMessage)}</div>
+              </div>
               <div style="margin-top: 16px; padding: 14px 16px; background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.18); border-radius: 14px;">
                 <div style="font-weight: 800; margin-bottom: 4px;">Next Action</div>
-                <div style="color: #334155;">Log into Payoneer and send a Payment Request to this email.</div>
-              </div>
+                <div style="color: #334155;">Reply directly to the sender from your inbox.</div>
+              </div>`
+                  : `<div style="margin-top: 16px; padding: 14px 16px; background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.18); border-radius: 14px;">
+                <div style="font-weight: 800; margin-bottom: 4px;">Next Action</div>
+                <div style="color: #334155;">Whop invoice with payment link sent automatically to the customer.</div>
+              </div>`
+              }
               ${
                 typeof pageUrl === 'string' && pageUrl.trim()
                   ? `<p style="margin: 16px 0 0 0; font-size: 12px; color: #64748b;">Page: ${escapeHtml(
@@ -157,6 +192,41 @@ export async function POST(request: NextRequest) {
         },
         { status: 502 }
       );
+    }
+
+    if (!isContactForm) {
+      const paymentLink = getPaymentLinkForTier(safeTierName);
+
+      if (paymentLink) {
+        const invoice = buildCustomerInvoiceEmail({
+          fullName: fullName.trim(),
+          tierName: safeTierName,
+          price: safePrice,
+          paymentLink,
+        });
+
+        try {
+          await transporter.sendMail({
+            from: `"${fromName}" <${orderFrom}>`,
+            to: email.trim(),
+            subject: invoice.subject,
+            text: invoice.text,
+            html: invoice.html,
+            replyTo: adminEmail,
+          });
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error('[notify-admin] Customer invoice send failed:', msg);
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                'Your request was received but we could not send your invoice email. Please contact contact@designflare.de.',
+            },
+            { status: 502 }
+          );
+        }
+      }
     }
 
     return NextResponse.json({ ok: true });

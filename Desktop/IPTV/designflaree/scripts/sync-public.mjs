@@ -18,6 +18,7 @@ const files = [
   'refund.html',
   'terms.html',
   'templates.html',
+  'contact.html',
   'default.php',
 ];
 

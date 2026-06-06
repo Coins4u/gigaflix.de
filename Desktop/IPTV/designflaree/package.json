@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "next lint",
     "sync:public": "node scripts/sync-public.mjs",
-    "dev:legacy": "node server.js"
+    "dev:legacy": "node server.js",
+    "bridge:links": "node scripts/generate-bridge-links.mjs"
   },
   "dependencies": {
     "dotenv": "^16.6.1",

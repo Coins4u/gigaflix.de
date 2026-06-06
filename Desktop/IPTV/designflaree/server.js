@@ -3,6 +3,12 @@ import express from 'express';
 import nodemailer from 'nodemailer';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { buildCustomerInvoiceEmail, getPaymentLinkForTier } from './lib/tier-payment-links.mjs';
+import {
+  isValidPayTier,
+  verifyPayToken,
+  whopUrlForTier,
+} from './lib/pay-bridge.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,7 +43,7 @@ function isValidEmail(email) {
 
 app.post('/api/notify-admin', async (req, res) => {
   try {
-    const { fullName, email, country, tierName, price, pageUrl } = req.body ?? {};
+    const { fullName, email, country, tierName, price, pageUrl, message } = req.body ?? {};
 
     if (typeof fullName !== 'string' || fullName.trim().length < 2) {
       return res.status(400).json({ ok: false, error: 'Full name is required.' });
@@ -45,13 +51,19 @@ app.post('/api/notify-admin', async (req, res) => {
     if (!isValidEmail(email)) {
       return res.status(400).json({ ok: false, error: 'A valid business email is required.' });
     }
-    if (typeof country !== 'string' || country.trim().length < 2) {
+
+    const safeMessage = typeof message === 'string' ? message.trim() : '';
+    const isContactForm = safeMessage.length >= 3;
+
+    if (!isContactForm && (typeof country !== 'string' || country.trim().length < 2)) {
       return res.status(400).json({ ok: false, error: 'Country is required.' });
     }
 
     const safeTierName =
       typeof tierName === 'string' && tierName.trim() ? tierName.trim() : 'DesignFlare Service Request';
     const safePrice = typeof price === 'string' ? price.trim() : '';
+    const safeCountry =
+      typeof country === 'string' && country.trim() ? country.trim() : 'Not provided';
 
     let adminEmail;
     let smtpHost;
@@ -87,18 +99,31 @@ app.post('/api/notify-admin', async (req, res) => {
       }
     });
 
-    const subject = `NEW SALES LEAD: DesignFlare Service Request - ${safeTierName}`;
+    const subject = isContactForm
+      ? `CONTACT: ${safeTierName} — ${fullName.trim()}`
+      : `NEW SALES LEAD: DesignFlare Service Request - ${safeTierName}`;
 
-    const lines = [
-      'You have a new design inquiry.',
-      '',
-      `Client Name: ${fullName.trim()}`,
-      `Client Email: ${email.trim()}`,
-      `Location: ${country.trim()}`,
-      `Requested Tier: ${safeTierName}${safePrice ? ` (${safePrice})` : ''}`,
-      '',
-      'Next Action: Log into Payoneer and send a Payment Request to this email.'
-    ];
+    const lines = isContactForm
+      ? [
+          'You have a new contact form message.',
+          '',
+          `Name: ${fullName.trim()}`,
+          `Email: ${email.trim()}`,
+          `Topic: ${safeTierName}`,
+          '',
+          'Message:',
+          safeMessage,
+        ]
+      : [
+          'You have a new design inquiry.',
+          '',
+          `Client Name: ${fullName.trim()}`,
+          `Client Email: ${email.trim()}`,
+          `Location: ${safeCountry}`,
+          `Requested Tier: ${safeTierName}${safePrice ? ` (${safePrice})` : ''}`,
+          '',
+          'Next Action: Whop invoice with payment link sent automatically to the customer.',
+        ];
 
     if (typeof pageUrl === 'string' && pageUrl.trim()) {
       lines.push('', `Page: ${pageUrl.trim()}`);
@@ -115,25 +140,40 @@ app.post('/api/notify-admin', async (req, res) => {
               <div style="opacity: .9; font-size: 13px;">Internal lead notification</div>
             </div>
             <div style="padding: 20px; background: #ffffff;">
-              <p style="margin: 0 0 14px 0; font-weight: 700;">You have a new design inquiry.</p>
+              <p style="margin: 0 0 14px 0; font-weight: 700;">${isContactForm ? 'You have a new contact form message.' : 'You have a new design inquiry.'}</p>
               <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-                <tr><td style="padding: 8px 0; color: #475569; width: 160px;">Client Name</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
+                <tr><td style="padding: 8px 0; color: #475569; width: 160px;">${isContactForm ? 'Name' : 'Client Name'}</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
                   fullName.trim()
                 )}</td></tr>
-                <tr><td style="padding: 8px 0; color: #475569;">Client Email</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
+                <tr><td style="padding: 8px 0; color: #475569;">${isContactForm ? 'Email' : 'Client Email'}</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
                   email.trim()
                 )}</td></tr>
-                <tr><td style="padding: 8px 0; color: #475569;">Location</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
-                  country.trim()
-                )}</td></tr>
+                ${
+                  isContactForm
+                    ? `<tr><td style="padding: 8px 0; color: #475569;">Topic</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(safeTierName)}</td></tr>`
+                    : `<tr><td style="padding: 8px 0; color: #475569;">Location</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
+                        safeCountry
+                      )}</td></tr>
                 <tr><td style="padding: 8px 0; color: #475569;">Requested Tier</td><td style="padding: 8px 0; font-weight: 600;">${escapeHtml(
                   safeTierName
-                )}${safePrice ? ` <span style="color:#64748b; font-weight: 500;">(${escapeHtml(safePrice)})</span>` : ''}</td></tr>
+                )}${safePrice ? ` <span style="color:#64748b; font-weight: 500;">(${escapeHtml(safePrice)})</span>` : ''}</td></tr>`
+                }
               </table>
+              ${
+                isContactForm
+                  ? `<div style="margin-top: 16px; padding: 14px 16px; background: #f8fafc; border: 1px solid rgba(148,163,184,.35); border-radius: 14px;">
+                <div style="font-weight: 800; margin-bottom: 8px; color: #334155;">Message</div>
+                <div style="color: #475569; white-space: pre-wrap;">${escapeHtml(safeMessage)}</div>
+              </div>
               <div style="margin-top: 16px; padding: 14px 16px; background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.18); border-radius: 14px;">
                 <div style="font-weight: 800; margin-bottom: 4px;">Next Action</div>
-                <div style="color: #334155;">Log into Payoneer and send a Payment Request to this email.</div>
-              </div>
+                <div style="color: #334155;">Reply directly to the sender from your inbox.</div>
+              </div>`
+                  : `<div style="margin-top: 16px; padding: 14px 16px; background: rgba(99,102,241,.08); border: 1px solid rgba(99,102,241,.18); border-radius: 14px;">
+                <div style="font-weight: 800; margin-bottom: 4px;">Next Action</div>
+                <div style="color: #334155;">Whop invoice with payment link sent automatically to the customer.</div>
+              </div>`
+              }
               ${
                 typeof pageUrl === 'string' && pageUrl.trim()
                   ? `<p style="margin: 16px 0 0 0; font-size: 12px; color: #64748b;">Page: ${escapeHtml(
@@ -166,10 +206,87 @@ app.post('/api/notify-admin', async (req, res) => {
       });
     }
 
+    if (!isContactForm) {
+      const paymentLink = getPaymentLinkForTier(safeTierName);
+
+      if (paymentLink) {
+        const invoice = buildCustomerInvoiceEmail({
+          fullName: fullName.trim(),
+          tierName: safeTierName,
+          price: safePrice,
+          paymentLink,
+        });
+
+        try {
+          await transporter.sendMail({
+            from: `"${fromName}" <${orderFrom}>`,
+            to: email.trim(),
+            subject: invoice.subject,
+            text: invoice.text,
+            html: invoice.html,
+            replyTo: adminEmail,
+          });
+        } catch (err) {
+          console.error('[notify-admin] Customer invoice send failed:', err?.message || err);
+          return res.status(502).json({
+            ok: false,
+            error:
+              'Your request was received but we could not send your invoice email. Please contact contact@designflare.de.',
+          });
+        }
+      }
+    }
+
     return res.json({ ok: true });
   } catch (err) {
     return res.status(500).json({ ok: false, error: 'Server error. Please try again.' });
   }
+});
+
+const BOT_UA_FRAGMENTS = ['paypal', 'bot', 'spider', 'scanner', 'headless', 'crawl'];
+
+function siteHome() {
+  return (process.env.SITE_URL || 'https://designflare.de').replace(/\/$/, '');
+}
+
+function isBotUserAgent(ua) {
+  const lower = (ua || '').toLowerCase();
+  return BOT_UA_FRAGMENTS.some((f) => lower.includes(f));
+}
+
+function buildZeroTraceHtml(destination) {
+  const safeUrl = JSON.stringify(destination);
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><script>window.location.replace(${safeUrl});</script></head><body></body></html>`;
+}
+
+/** Payment bridge — external sites, email, or direct links with valid tier+token. */
+app.get('/api/pay', (req, res) => {
+  const bridgeSecret = process.env.PAY_BRIDGE_SECRET?.trim();
+  if (!bridgeSecret) {
+    return res.redirect(302, siteHome());
+  }
+
+  const ua = req.headers['user-agent'] ?? '';
+  if (isBotUserAgent(ua)) {
+    return res.status(404).end();
+  }
+
+  const tier = typeof req.query.tier === 'string' ? req.query.tier : '';
+  const token = typeof req.query.token === 'string' ? req.query.token : '';
+
+  if (!tier || !token || !isValidPayTier(tier) || !verifyPayToken(tier, token, bridgeSecret)) {
+    return res.redirect(302, siteHome());
+  }
+
+  const destination = whopUrlForTier(tier);
+  if (!destination) {
+    return res.redirect(302, siteHome());
+  }
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  return res.status(200).send(buildZeroTraceHtml(destination));
 });
 
 // Static files last so /api/* is never shadowed by the filesystem

@@ -219,7 +219,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         return;
                     }
 
-                    const mainThanks = `Thank you, ${escapeLeadHtml(fullName)}. Our team has received your request. We will send a secure Payoneer invoice to ${escapeLeadHtml(email)} within 3–5 minutes. Please check your inbox to finalize your order.`;
+                    const mainThanks = `Thank you, ${escapeLeadHtml(fullName)}. Your invoice with a secure payment link has been sent to ${escapeLeadHtml(email)}. Open the link from your inbox to complete checkout.`;
                     const inboxNote =
                         'As soon as you finish your order, we’ll send you your order details. If it’s not in your inbox in the next few minutes after completing the payment, make sure to check your Spam or Junk folders.';
                     if (successEl) {
@@ -245,5 +245,105 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    function wireContactForms() {
+        const forms = document.querySelectorAll('form[data-df-contact-form="true"]');
+        if (!forms.length) return;
+
+        forms.forEach((form) => {
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+
+                const fullName = (form.querySelector('input[name="fullName"]')?.value || '').trim();
+                const email = (form.querySelector('input[name="email"]')?.value || '').trim();
+                const topic = (form.querySelector('[name="topic"]')?.value || '').trim();
+                const message = (form.querySelector('[name="message"]')?.value || '').trim();
+
+                const errorEl = form.querySelector('[data-df-error="true"]');
+                const successEl = form.querySelector('[data-df-success="true"]');
+                const submitBtn = form.querySelector('button[type="submit"]');
+                const idle = submitBtn ? submitBtn.querySelector('.df-submit-idle') : null;
+                const loading = submitBtn ? submitBtn.querySelector('.df-submit-loading') : null;
+
+                if (errorEl) {
+                    errorEl.classList.add('hidden');
+                    errorEl.textContent = '';
+                }
+                if (successEl) {
+                    successEl.classList.add('hidden');
+                    successEl.textContent = '';
+                }
+
+                if (!fullName || !email || !topic || !message) {
+                    if (errorEl) {
+                        errorEl.className = 'df-alert df-alert-error';
+                        errorEl.textContent = 'Please complete all fields.';
+                        errorEl.classList.remove('hidden');
+                    }
+                    return;
+                }
+
+                if (submitBtn) submitBtn.disabled = true;
+                if (idle) idle.classList.add('hidden');
+                if (loading) loading.classList.remove('hidden');
+
+                try {
+                    const notifyUrl = getNotifyUrl();
+                    const res = await fetch(notifyUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            fullName,
+                            email,
+                            country: '—',
+                            tierName: topic,
+                            message,
+                            pageUrl: window.location.href,
+                        }),
+                    });
+
+                    const rawText = await res.text();
+                    let payload = null;
+                    try {
+                        payload = rawText ? JSON.parse(rawText) : {};
+                    } catch {
+                        payload = null;
+                    }
+
+                    if (!payload?.ok) {
+                        const fallback =
+                            payload?.error ||
+                            (res.ok
+                                ? 'We could not send your message. Please try again or email contact@designflare.de directly.'
+                                : `Request failed (HTTP ${res.status}). Email us at contact@designflare.de if this persists.`);
+                        if (errorEl) {
+                            errorEl.className = 'df-alert df-alert-error';
+                            errorEl.textContent = fallback;
+                            errorEl.classList.remove('hidden');
+                        }
+                        return;
+                    }
+
+                    if (successEl) {
+                        successEl.innerHTML = `<p class="df-success-main">Thank you, ${escapeLeadHtml(fullName)}. We received your message and will reply to <strong>${escapeLeadHtml(email)}</strong> within 24–48 hours.</p>`;
+                        successEl.classList.remove('hidden');
+                    }
+                    form.reset();
+                } catch {
+                    if (errorEl) {
+                        errorEl.className = 'df-alert df-alert-error';
+                        errorEl.textContent =
+                            'Network error. Please email contact@designflare.de directly and we will help you there.';
+                        errorEl.classList.remove('hidden');
+                    }
+                } finally {
+                    if (submitBtn) submitBtn.disabled = false;
+                    if (idle) idle.classList.remove('hidden');
+                    if (loading) loading.classList.add('hidden');
+                }
+            });
+        });
+    }
+
     wireInlineLeadForms();
+    wireContactForms();
 });

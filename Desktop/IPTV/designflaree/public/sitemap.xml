@@ -6,6 +6,11 @@
     <priority>1.0</priority>
   </url>
   <url>
+    <loc>https://designflare.de/contact.html</loc>
+    <changefreq>yearly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
     <loc>https://designflare.de/about.html</loc>
     <changefreq>yearly</changefreq>
     <priority>0.5</priority>
